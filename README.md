@@ -10,7 +10,8 @@
 # xe-adlp-perf
 
 Performance patches for the `xe` driver on **Alder Lake-P** integrated graphics, for Fedora 44
-kernels **7.3.3** (`patches/7.3.3/`, 32 patches) and **7.2.5** (`patches/7.2.5/`, 35 patches).
+kernels **7.3.6** (`patches/7.3.6/`, 36 patches), **7.3.3** (`patches/7.3.3/`, 32 patches) and **7.2.5**
+(`patches/7.2.5/`, 35 patches).
 They started as a fix for one bad bug: on a 5K external monitor, every page flip took 20–70 ms
 in the kernel, so the mouse cursor lagged whenever anything animated on screen (a Google Maps tab
 was enough). With that fixed, the rest of the flip, render and memory-pressure
@@ -25,7 +26,7 @@ Lenovo P40w-20 at 5120x2160@60 over a USB4/Thunderbolt dock.
 Method: `strace -T` on gnome-shell's KMS thread for commit latency, and ftrace
 `function_profile` (the scripts in [tools/](tools/)) for kernel CPU time. Times in µs are CPU
 time per call. All measurements were taken on 7.2.5 and use the 7.2.5 patch numbers; see
-[Kernel 7.3.3](#kernel-733-patches733) for how they map to the 7.3.3 series.
+[Kernel 7.3.3](#kernel-733-patches733) for how they map to the 7.3.x series (7.3.6 keeps the 7.3.3 numbers).
 
 ### 5K page flips (Chrome with a Google Maps tab animating)
 
@@ -228,9 +229,32 @@ job had completed on the GPU.
 The 7.3.3 build was checked to produce the same `ttm.ko` code as the tested module and an `xe.ko`
 that differs from it only in four local diagnostic switches that are not published.
 
+## Kernel 7.3.6 (`patches/7.3.6/`)
+
+The 7.3.3 series rebased to 7.3.6 (Fedora `7.3.6-200.fc44`). Stable 7.3.4–7.3.6 contains none of
+the fixes below, so a stock 7.3.6 module still has the video-engine GT reset that 0031 fixes. Patch
+numbers 0001 and 0004–0032 are unchanged from 7.3.3 and their code applied without edits.
+
+| 7.3.6 | 7.3.3 | Note |
+|---|---|---|
+| 0001 | 0001 | |
+| 0002 | 0003 | Replaced by the merged upstream fix cf4171a20d13 in drm-xe-next ("drm/xe/guc: Fix race around q->guc->suspend_pending access"). Unlike the v2 carried before, kill and the suspend-timeout ban no longer signal the suspend fence; they only wake waiters |
+| 0003 | 0002 | Replaced by upstream 3ecbac2365b9 in drm-xe-next ("drm/xe/guc: Do not attribute a TDR disable to a pending suspend"), which also contains the old 0002 wake-up ordering fix |
+| 0004–0032 | 0004–0032 | |
+| 0033 | new | Upstream 731ed8af13bd in drm-intel-next (Cc stable): re-arm PSR after a flip flush. Hand-ported: 7.3.6 still has the older combined flip/cursor branch in `intel_psr_flush()` |
+| 0034 | new | Upstream 233e3453eb70 in drm-intel-next (Cc stable): clear the PSR continuous-full-frame state on flip flush. Hand-ported on top of 0033 |
+| 0035 | new | Upstream 146dec4ce1f0 in drm-xe-next (Cc stable): ordered clock reads for the engine-cycles query's `cpu_delta` |
+| 0036 | new | Upstream 2ce1acf5ecdb in drm-intel-next: UHBR source PHY updates with LTTPRs. Fedora already carries it in its 7.3.5+ kernels; included only so this `xe.ko` is a superset of Fedora's stock one. UHBR isn't used on ADL-P |
+
+The "Selective fetch area calculation failed in pipe A" line that 7.3.3 printed at boot is gone on
+7.3.6, with or without this series (stable 7.3.6 reworked PSR selective fetch).
+
+The 7.3.6 build was checked: the patched source tree is identical to that of the tested module,
+`ttm.ko` code is identical, and `xe.ko` differs only in two local diagnostic switches that are not published.
+
 ## Requirements
 
-- Fedora 44 with kernel `7.3.3-*.fc44.x86_64` or `7.2.5-*.fc44.x86_64` and the matching
+- Fedora 44 with kernel `7.3.6-*.fc44.x86_64`, `7.3.3-*.fc44.x86_64` or `7.2.5-*.fc44.x86_64` and the matching
   `kernel-devel`. `build.sh` picks `patches/<upstream version>/`; other versions need a rebase.
 - An Alder Lake-P iGPU running on `xe`. On ADL-P the kernel still defaults to `i915`, so boot with
   (replace `46a6` with your device ID from `lspci -nn | grep VGA`):
@@ -256,8 +280,8 @@ sudo mokutil --import ~/mok/MOK.der      # set a one-time password
 
 Build, sign and install for a kernel:
 ```
-MOK_KEY=~/mok/MOK.priv MOK_CERT=~/mok/MOK.der ./build.sh 7.3.3-200.fc44.x86_64
-sudo ./install.sh 7.3.3-200.fc44.x86_64
+MOK_KEY=~/mok/MOK.priv MOK_CERT=~/mok/MOK.der ./build.sh 7.3.6-200.fc44.x86_64
+sudo ./install.sh 7.3.6-200.fc44.x86_64
 reboot
 ```
 `build.sh` copies `kernel-devel` into `build/`, drops in the matching upstream `xe`, `i915` and `ttm` sources
@@ -292,7 +316,7 @@ echo 0 > /sys/module/xe/parameters/prefault_pages      # 0028: back to TTM's 16 
 echo N > /sys/module/ttm/parameters/pool_cached        # 0033: stop pooling cached pages
 echo N > /sys/module/ttm/parameters/pool_clear_contig  # 0035: back to clearing page by page
 ```
-On 7.3.3 also:
+On 7.3.x also:
 ```
 echo 0 > /sys/module/xe/parameters/skip_idle_teardown_preempt   # 0030: always send the 1 µs teardown preemption
 ```
