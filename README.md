@@ -10,7 +10,7 @@
 # xe-adlp-perf
 
 Performance patches for the `xe` driver on **Alder Lake-P** integrated graphics, for Fedora 44
-kernels **7.3.6** (`patches/7.3.6/`, 36 patches), **7.3.3** (`patches/7.3.3/`, 32 patches) and **7.2.5**
+kernels **7.3.8** (`patches/7.3.8/`, 28 patches), **7.3.6** (`patches/7.3.6/`, 36 patches), **7.3.3** (`patches/7.3.3/`, 32 patches) and **7.2.5**
 (`patches/7.2.5/`, 35 patches).
 They started as a fix for one bad bug: on a 5K external monitor, every page flip took 20–70 ms
 in the kernel, so the mouse cursor lagged whenever anything animated on screen (a Google Maps tab
@@ -26,7 +26,7 @@ Lenovo P40w-20 at 5120x2160@60 over a USB4/Thunderbolt dock.
 Method: `strace -T` on gnome-shell's KMS thread for commit latency, and ftrace
 `function_profile` (the scripts in [tools/](tools/)) for kernel CPU time. Times in µs are CPU
 time per call. All measurements were taken on 7.2.5 and use the 7.2.5 patch numbers; see
-[Kernel 7.3.3](#kernel-733-patches733) for how they map to the 7.3.x series (7.3.6 keeps the 7.3.3 numbers).
+[Kernel 7.3.3](#kernel-733-patches733) for how they map to the 7.3.x series (7.3.6 keeps the 7.3.3 numbers; 7.3.8 renumbers, see [Kernel 7.3.8](#kernel-738-patches738)).
 
 ### 5K page flips (Chrome with a Google Maps tab animating)
 
@@ -252,9 +252,35 @@ The "Selective fetch area calculation failed in pipe A" line that 7.3.3 printed 
 The 7.3.6 build was checked: the patched source tree is identical to that of the tested module,
 `ttm.ko` code is identical, and `xe.ko` differs only in two local diagnostic switches that are not published.
 
+## Kernel 7.3.8 (`patches/7.3.8/`)
+
+The 7.3.6 series rebased to 7.3.8 (Fedora `7.3.8-200.fc44`). Stable 7.3.7 and 7.3.8 picked up eight
+of the upstream fixes this series had been carrying, so they are dropped, and the rest is
+renumbered. With 7.3.8, a stock module also has the video-engine GT reset fix (the 7.3.6 0031).
+
+Dropped, now in stable: 7.3.6 0002 and 0003 (GuC suspend_pending / TDR), 0020 (pcode mailbox
+timeout), 0031 (`CTX_CS_INDIRECT_CTX_OFFSET`), 0032 (sync fence unwrap), 0033 and 0034 (PSR re-arm and
+CFF clear, now in their upstream form together with the cursor-update flush they were hand-ported
+around), 0035 (engine-cycles clock reads).
+
+| 7.3.8 | 7.3.6 | Note |
+|---|---|---|
+| 0001 | 0001 | |
+| 0002–0015 | 0004–0017 | |
+| 0016 | 0018 | Merged with stable 7afe08917db5 ("drm/xe: Don't abort the shrinker walk on -EBUSY"): the capped skip stays for BOs refused before shrinking started; an -EBUSY after that now continues the walk as upstream does |
+| 0017 | 0019 | |
+| 0018–0027 | 0021–0030 | |
+| 0028 | 0036 | Still carried by Fedora 7.3.8 |
+
+Everything except 0016 applied without edits. The 7.3.8 build was checked: the patched source tree is
+identical to that of the locally built module minus two diagnostic switches that are not published,
+`ttm.ko` code is identical, and the imports and `ttm` export CRCs match stock 7.3.8. At the time of
+publishing, the 7.3.8 module had been built and installed but not yet run for long; the series
+itself is the one that ran on 7.3.6.
+
 ## Requirements
 
-- Fedora 44 with kernel `7.3.6-*.fc44.x86_64`, `7.3.3-*.fc44.x86_64` or `7.2.5-*.fc44.x86_64` and the matching
+- Fedora 44 with kernel `7.3.8-*.fc44.x86_64`, `7.3.6-*.fc44.x86_64`, `7.3.3-*.fc44.x86_64` or `7.2.5-*.fc44.x86_64` and the matching
   `kernel-devel`. `build.sh` picks `patches/<upstream version>/`; other versions need a rebase.
 - An Alder Lake-P iGPU running on `xe`. On ADL-P the kernel still defaults to `i915`, so boot with
   (replace `46a6` with your device ID from `lspci -nn | grep VGA`):
@@ -280,8 +306,8 @@ sudo mokutil --import ~/mok/MOK.der      # set a one-time password
 
 Build, sign and install for a kernel:
 ```
-MOK_KEY=~/mok/MOK.priv MOK_CERT=~/mok/MOK.der ./build.sh 7.3.6-200.fc44.x86_64
-sudo ./install.sh 7.3.6-200.fc44.x86_64
+MOK_KEY=~/mok/MOK.priv MOK_CERT=~/mok/MOK.der ./build.sh 7.3.8-200.fc44.x86_64
+sudo ./install.sh 7.3.8-200.fc44.x86_64
 reboot
 ```
 `build.sh` copies `kernel-devel` into `build/`, drops in the matching upstream `xe`, `i915` and `ttm` sources
