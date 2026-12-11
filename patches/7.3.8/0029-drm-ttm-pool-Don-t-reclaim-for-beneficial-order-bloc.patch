@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TofuJoe <darryl.hon@gmail.com>
+Date: Thu, 10 Dec 2026 22:38:50 -0600
+Subject: [PATCH 29/29] drm/ttm/pool: Don't reclaim for beneficial-order blocks by
+ default
+
+A device's beneficial order (xe: 2 MiB) is allocated with
+__GFP_RETRY_MAYFAIL. Once memory is fragmented, every such attempt that
+finds no free block goes into direct reclaim and retries while reclaim
+makes progress, and also wakes kswapd at that order. On an integrated GPU,
+reclaim runs the xe shrinker, so allocating one GPU buffer backs up other
+live GPU buffers to shmem, and they are restored on their next use. The
+allocation falls back to smaller orders anyway, and to order 0 with full
+reclaim when memory is really short.
+
+Add ttm.beneficial_reclaim (runtime writable):
+  0 - no compaction, no reclaim (like the other high orders)
+  1 - one direct compaction attempt, no reclaim, no kswapd wakeup; the
+      policy THP faults use (__GFP_NORETRY | __GFP_THISNODE). Default.
+  2 - upstream behaviour (__GFP_RETRY_MAYFAIL)
+
+Measured on Alder Lake-P (16 GB) with memory held to ~2.5 GB available
+by a 6 GB anonymous hog, page-cache churn over kernel source trees, and a
+BO churn that creates 96 x 8 MiB system BOs, holds them 1 s and frees
+them. Four 5-minute windows in ABBA order (1, 2, 2, 1):
+
+                               1 (w1+w4)      2 (w2+w3)
+  BO create, avg               0.79 ms        1.07 ms
+  BO create, p99               6.8 ms         9.8 ms
+  BO create, max               412 / 85 ms    1350 / 677 ms
+  BO creates over 5 ms         508            823
+  order-9 alloc, avg           ~250 us        ~390 us
+  order-9 direct reclaim       0              7515
+  gnome-shell order-9 > 1 ms   4              74
+  order-9 success rate         71% / 43%      96% / 99%
+
+The median BO create time is the same (0.64 ms); the difference is the
+tail. The cost is fewer 2 MiB GPU pages under fragmentation.
+---
+ drivers/gpu/drm/ttm/ttm_pool.c | 36 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/ttm/ttm_pool.c b/drivers/gpu/drm/ttm/ttm_pool.c
+index d0c2d24..b37ebf6 100644
+--- a/drivers/gpu/drm/ttm/ttm_pool.c
++++ b/drivers/gpu/drm/ttm/ttm_pool.c
+@@ -153,6 +153,24 @@ MODULE_PARM_DESC(pool_clear_contig,
+ 		 "Clear a pooled block in one pass instead of page by page (default: true)");
+ module_param(pool_clear_contig, bool, 0644);
+ 
++/*
++ * How hard to try for a block of the device's beneficial order (xe: 2 MiB)
++ * when the page allocator has none free:
++ *   0 - not at all: no compaction, no reclaim (like the other high orders)
++ *   1 - one direct compaction attempt, no reclaim and no kswapd wakeup; the
++ *       policy THP faults use (__GFP_NORETRY | __GFP_THISNODE)
++ *   2 - upstream: __GFP_RETRY_MAYFAIL, i.e. direct reclaim and kswapd
++ * Under fragmentation, 2 makes every 2 MiB attempt run the shrinkers, so an
++ * integrated GPU backs up its own buffers to shmem in order to allocate a new
++ * one and restores them on their next use, and kswapd keeps doing the same in
++ * the background. The allocation falls back to smaller orders anyway, and to
++ * order 0 with full reclaim when memory is really short.
++ */
++static unsigned int beneficial_reclaim = 1;
++MODULE_PARM_DESC(beneficial_reclaim,
++		 "Effort for beneficial-order blocks: 0=none, 1=compaction only (default), 2=reclaim (upstream)");
++module_param(beneficial_reclaim, uint, 0644);
++
+ static unsigned long pool_node_limit[MAX_NUMNODES];
+ static atomic_long_t allocated_pages[MAX_NUMNODES];
+ 
+@@ -205,8 +223,22 @@ static struct page *ttm_pool_alloc_page(struct ttm_pool *pool, gfp_t gfp_flags,
+ 		gfp_flags &= ~__GFP_RECLAIM;
+ 
+ 	if (beneficial_order && order == beneficial_order) {
+-		gfp_flags &= ~__GFP_NORETRY;
+-		gfp_flags |= __GFP_RETRY_MAYFAIL;
++		switch (READ_ONCE(beneficial_reclaim)) {
++		case 0:
++			gfp_flags &= ~__GFP_RECLAIM;
++			break;
++		case 1:
++			/*
++			 * Keeps __GFP_NORETRY | __GFP_THISNODE from above;
++			 * drop a __GFP_RETRY_MAYFAIL the caller may have set.
++			 */
++			gfp_flags &= ~(__GFP_KSWAPD_RECLAIM | __GFP_RETRY_MAYFAIL);
++			break;
++		default:
++			gfp_flags &= ~__GFP_NORETRY;
++			gfp_flags |= __GFP_RETRY_MAYFAIL;
++			break;
++		}
+ 	}
+ 
+ 	if (!ttm_pool_uses_dma_alloc(pool)) {
+-- 
+2.56.1
+

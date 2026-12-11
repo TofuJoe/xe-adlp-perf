@@ -14,3 +14,9 @@ See the "Page clearing" section of the repository README.
       so clearing cost can be read per MiB. Build against the system drm headers
       (/usr/include/drm); the ktree uapi headers do not compile from user space.
       A/B the clearing method with /sys/module/ttm/parameters/pool_clear_contig.
+
+  gcc -O2 -o bo-hold bo-hold.c && ./bo-hold 300 96 8
+      BO churn that holds memory (2026-12-10): each cycle creates 96 x 8 MiB BOs, keeps them
+      for 1 s and frees them, so pages come from the page allocator rather than the TTM pool.
+      Run it under memory pressure to see 2 MiB allocation stalls; prints the create-latency
+      distribution (avg, p50/p90/p99, max). Used to A/B ttm.beneficial_reclaim (7.3.8 0029).

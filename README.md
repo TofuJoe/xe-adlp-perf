@@ -271,12 +271,43 @@ around), 0035 (engine-cycles clock reads).
 | 0017 | 0019 | |
 | 0018–0027 | 0021–0030 | |
 | 0028 | 0036 | Still carried by Fedora 7.3.8 |
+| 0029 | — | New: `ttm.beneficial_reclaim`, see below |
 
 Everything except 0016 applied without edits. The 7.3.8 build was checked: the patched source tree is
 identical to that of the locally built module minus two diagnostic switches that are not published,
 `ttm.ko` code is identical, and the imports and `ttm` export CRCs match stock 7.3.8. At the time of
 publishing, the 7.3.8 module had been built and installed but not yet run for long; the series
-itself is the one that ran on 7.3.6.
+itself is the one that ran on 7.3.6. Update 2026-12-10: 0001–0028 have run in daily use since 2026-12-08
+on 7.3.8 with a clean kernel log; 0029 was added (`ttm.ko` only) and its source is identical to the
+`ttm.ko` running here.
+
+### 0029: no reclaim for 2 MiB GPU pages (`ttm.beneficial_reclaim`)
+
+xe asks TTM to prefer 2 MiB pages, and TTM allocates that size with `__GFP_RETRY_MAYFAIL`. Once memory
+is fragmented, every 2 MiB attempt that finds no free block goes into direct reclaim and keeps
+retrying, and it wakes kswapd at that size. On an integrated GPU, reclaim runs the xe shrinker, so
+allocating one GPU buffer swaps other programs' GPU buffers out to shmem, and they are swapped back
+in on their next use. 0029 makes the 2 MiB attempt try one compaction pass and then fall back to
+smaller pages, the policy transparent huge pages use on page faults. Real reclaim still happens at
+order 0 when memory is really short.
+
+`ttm.beneficial_reclaim`: 0 = no compaction or reclaim, 1 = compaction only (default), 2 = upstream.
+Measured with memory held to ~2.5 GB available (6 GB anonymous hog on 16 GB, page-cache churn) and
+`tools/zeroing/bo-hold` creating 96 × 8 MiB buffers per cycle, four 5-minute windows in the order
+1, 2, 2, 1:
+
+| | 1 (default) | 2 (upstream) |
+|---|---|---|
+| Buffer create, average | 0.79 ms | 1.07 ms |
+| Buffer create, p99 | 6.8 ms | 9.8 ms |
+| Buffer create, worst | 412 / 85 ms | 1350 / 677 ms |
+| Creates over 5 ms | 508 | 823 |
+| 2 MiB direct reclaims | 0 | 7515 |
+| gnome-shell 2 MiB allocations over 1 ms | 4 | 74 |
+| 2 MiB attempts that succeed | 71% / 43% | 96% / 99% |
+
+The median is the same (0.64 ms); 0029 removes the tail. The cost is fewer 2 MiB GPU pages when
+memory is fragmented, whose effect on GPU speed was not measured.
 
 ## Requirements
 
@@ -346,6 +377,10 @@ On 7.3.x also:
 ```
 echo 0 > /sys/module/xe/parameters/skip_idle_teardown_preempt   # 0030: always send the 1 µs teardown preemption
 ```
+On 7.3.8 also:
+```
+echo 2 > /sys/module/ttm/parameters/beneficial_reclaim   # 0029: reclaim for 2 MiB pages as upstream
+```
 or permanently with `xe.flip_boost=0`, `ttm.pool_cached=0` and so on on the kernel command line.
 The pool's size cap is `ttm.page_pool_size` (pages per NUMA node).
 
@@ -364,6 +399,7 @@ benchmark and the bandwidth and RAPL-energy microbenchmarks used to size them:
 ```
 cd tools/zeroing && gcc -O2 -o bo-churn bo-churn.c && ./bo-churn 400 8
 echo N | sudo tee /sys/module/ttm/parameters/pool_clear_contig   # A/B the clearing method
+cd tools/zeroing && gcc -O2 -o bo-hold bo-hold.c && ./bo-hold 300   # under memory pressure: 0029
 ```
 Commit latency as the compositor sees it:
 ```
