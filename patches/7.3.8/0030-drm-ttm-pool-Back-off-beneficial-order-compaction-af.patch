@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TofuJoe <darryl.hon@gmail.com>
+Date: Fri, 11 Dec 2026 08:06:47 -0600
+Subject: [PATCH 30/30] drm/ttm/pool: Back off beneficial-order compaction after a
+ failure
+
+With beneficial_reclaim=1 a beneficial-order block (xe: 2 MiB) gets one
+async direct compaction attempt. The page allocator defers compaction only
+after sync failures, so once memory is fragmented every new buffer and
+every restore pays for another failed attempt, and each one falls back to
+smaller orders anyway.
+
+Add ttm.beneficial_backoff_ms (runtime writable, default 100): after a
+failed attempt, skip compaction for that long and take a beneficial-order
+block only if one is already free. A successful attempt clears the
+back-off. 0 restores the previous behaviour.
+
+Measured on Alder Lake-P (16 GB), beneficial_reclaim=1, with memory held
+to ~1.5 GB available by an anonymous hog, page-cache churn over kernel
+source trees, and a BO churn that creates 96 x 8 MiB system BOs, holds
+them 1 s and frees them. Four 5-minute windows in ABBA order (0, 100,
+100, 0):
+
+                               0 (w1+w4)       100 (w2+w3)
+  BO create, avg               1.09 / 0.53 ms  0.41 / 0.46 ms
+  BO create, p99               9.9 / 3.4 ms    1.1 / 1.7 ms
+  BO create, max               825 / 183 ms    203 / 141 ms
+  BO creates over 5 ms         543             142
+  compact_stall                14166           551
+  allocstall_normal            7314            1216
+  order-9 alloc time, total    12.6 s          4.2 s
+  order-9 success rate         62% / 74%       58% / 40%
+
+The cost is again fewer 2 MiB GPU pages under fragmentation.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/ttm/ttm_pool.c | 35 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/drivers/gpu/drm/ttm/ttm_pool.c b/drivers/gpu/drm/ttm/ttm_pool.c
+index b37ebf6..8df3586 100644
+--- a/drivers/gpu/drm/ttm/ttm_pool.c
++++ b/drivers/gpu/drm/ttm/ttm_pool.c
+@@ -171,6 +171,35 @@ MODULE_PARM_DESC(beneficial_reclaim,
+ 		 "Effort for beneficial-order blocks: 0=none, 1=compaction only (default), 2=reclaim (upstream)");
+ module_param(beneficial_reclaim, uint, 0644);
+ 
++/*
++ * With beneficial_reclaim=1, a failed direct compaction is not deferred by the
++ * page allocator (only sync compaction failures are), so under fragmentation
++ * every new buffer and every restore pays for another failed attempt. After a
++ * failure, skip compaction for this long and take a beneficial-order block
++ * only if one is free.
++ */
++static unsigned int beneficial_backoff_ms = 100;
++MODULE_PARM_DESC(beneficial_backoff_ms,
++		 "With beneficial_reclaim=1, skip compaction for this long after a failed attempt (default: 100, 0 = never)");
++module_param(beneficial_backoff_ms, uint, 0644);
++
++/* jiffies of the last failed compaction attempt, 0 if none is pending */
++static unsigned long beneficial_fail_jiffies;
++
++static bool ttm_pool_beneficial_backoff(void)
++{
++	unsigned long last = READ_ONCE(beneficial_fail_jiffies);
++	unsigned int ms = READ_ONCE(beneficial_backoff_ms);
++
++	return last && ms && time_before(jiffies, last + msecs_to_jiffies(ms));
++}
++
++static void ttm_pool_beneficial_result(bool compacted, bool ok)
++{
++	if (compacted)
++		WRITE_ONCE(beneficial_fail_jiffies, ok ? 0 : (jiffies ?: 1));
++}
++
+ static unsigned long pool_node_limit[MAX_NUMNODES];
+ static atomic_long_t allocated_pages[MAX_NUMNODES];
+ 
+@@ -204,6 +233,7 @@ static struct page *ttm_pool_alloc_page(struct ttm_pool *pool, gfp_t gfp_flags,
+ 	const unsigned int beneficial_order = ttm_pool_beneficial_order(pool);
+ 	unsigned long attr = DMA_ATTR_FORCE_CONTIGUOUS;
+ 	struct ttm_pool_dma *dma;
++	bool compacted = false;
+ 	struct page *p;
+ 	void *vaddr;
+ 
+@@ -233,6 +263,9 @@ static struct page *ttm_pool_alloc_page(struct ttm_pool *pool, gfp_t gfp_flags,
+ 			 * drop a __GFP_RETRY_MAYFAIL the caller may have set.
+ 			 */
+ 			gfp_flags &= ~(__GFP_KSWAPD_RECLAIM | __GFP_RETRY_MAYFAIL);
++			if (ttm_pool_beneficial_backoff())
++				gfp_flags &= ~__GFP_RECLAIM;
++			compacted = gfp_flags & __GFP_DIRECT_RECLAIM;
+ 			break;
+ 		default:
+ 			gfp_flags &= ~__GFP_NORETRY;
+@@ -243,6 +276,7 @@ static struct page *ttm_pool_alloc_page(struct ttm_pool *pool, gfp_t gfp_flags,
+ 
+ 	if (!ttm_pool_uses_dma_alloc(pool)) {
+ 		p = alloc_pages_node(pool->nid, gfp_flags, order);
++		ttm_pool_beneficial_result(compacted, p);
+ 		if (p) {
+ 			p->private = order;
+ 			mod_lruvec_page_state(p, NR_GPU_ACTIVE, 1 << order);
+@@ -259,6 +293,7 @@ static struct page *ttm_pool_alloc_page(struct ttm_pool *pool, gfp_t gfp_flags,
+ 
+ 	vaddr = dma_alloc_attrs(pool->dev, (1ULL << order) * PAGE_SIZE,
+ 				&dma->addr, gfp_flags, attr);
++	ttm_pool_beneficial_result(compacted, vaddr);
+ 	if (!vaddr)
+ 		goto error_free;
+ 
+-- 
+2.56.1
+

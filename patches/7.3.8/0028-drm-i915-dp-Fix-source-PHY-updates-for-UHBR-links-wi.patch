@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frederik Schwan <freswa@archlinux.org>
 Date: Mon, 23 Nov 2026 14:09:54 +0200
-Subject: [PATCH 28/29] drm/i915/dp: Fix source PHY updates for UHBR links with
+Subject: [PATCH 28/30] drm/i915/dp: Fix source PHY updates for UHBR links with
  LTTPRs
 
 128b/132b links use LTTPR-transparent training even when LTTPRs are

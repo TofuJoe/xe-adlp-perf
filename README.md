@@ -10,7 +10,7 @@
 # xe-adlp-perf
 
 Performance patches for the `xe` driver on **Alder Lake-P** integrated graphics, for Fedora 44
-kernels **7.3.8** (`patches/7.3.8/`, 28 patches), **7.3.6** (`patches/7.3.6/`, 36 patches), **7.3.3** (`patches/7.3.3/`, 32 patches) and **7.2.5**
+kernels **7.3.8** (`patches/7.3.8/`, 30 patches), **7.3.6** (`patches/7.3.6/`, 36 patches), **7.3.3** (`patches/7.3.3/`, 32 patches) and **7.2.5**
 (`patches/7.2.5/`, 35 patches).
 They started as a fix for one bad bug: on a 5K external monitor, every page flip took 20–70 ms
 in the kernel, so the mouse cursor lagged whenever anything animated on screen (a Google Maps tab
@@ -272,6 +272,7 @@ around), 0035 (engine-cycles clock reads).
 | 0018–0027 | 0021–0030 | |
 | 0028 | 0036 | Still carried by Fedora 7.3.8 |
 | 0029 | — | New: `ttm.beneficial_reclaim`, see below |
+| 0030 | — | New: `ttm.beneficial_backoff_ms`, see below |
 
 Everything except 0016 applied without edits. The 7.3.8 build was checked: the patched source tree is
 identical to that of the locally built module minus two diagnostic switches that are not published,
@@ -279,7 +280,8 @@ identical to that of the locally built module minus two diagnostic switches that
 publishing, the 7.3.8 module had been built and installed but not yet run for long; the series
 itself is the one that ran on 7.3.6. Update 2026-12-10: 0001–0028 have run in daily use since 2026-12-08
 on 7.3.8 with a clean kernel log; 0029 was added (`ttm.ko` only) and its source is identical to the
-`ttm.ko` running here.
+`ttm.ko` running here. Update 2026-12-11: 0030 was added the same way (`ttm.ko` only, source identical to
+the running `ttm.ko`).
 
 ### 0029: no reclaim for 2 MiB GPU pages (`ttm.beneficial_reclaim`)
 
@@ -308,6 +310,28 @@ Measured with memory held to ~2.5 GB available (6 GB anonymous hog on 16 GB, pag
 
 The median is the same (0.64 ms); 0029 removes the tail. The cost is fewer 2 MiB GPU pages when
 memory is fragmented, whose effect on GPU speed was not measured.
+
+### 0030: back off 2 MiB compaction after a failure (`ttm.beneficial_backoff_ms`)
+
+With 0029, each 2 MiB attempt gets one async compaction pass. The page allocator only defers
+compaction after synchronous failures, so once memory is fragmented every new buffer and every
+swap-in pays for another failed pass. 0030 skips compaction for `ttm.beneficial_backoff_ms`
+(default 100) after a failed pass and takes a 2 MiB block only if one is already free; a successful
+pass ends the back-off. 0 = never back off (0029 alone). Measured like 0029, with memory held to
+~1.5 GB available (8 GB hog), four 5-minute windows in the order 0, 100, 100, 0:
+
+| | 100 (default) | 0 (0029 alone) |
+|---|---|---|
+| Buffer create, average | 0.41 / 0.46 ms | 1.09 / 0.53 ms |
+| Buffer create, p99 | 1.1 / 1.7 ms | 9.9 / 3.4 ms |
+| Buffer create, worst | 203 / 141 ms | 825 / 183 ms |
+| Creates over 5 ms | 142 | 543 |
+| Compaction stalls | 551 | 14166 |
+| Direct reclaim stalls | 1216 | 7314 |
+| Time in 2 MiB allocations | 4.2 s | 12.6 s |
+| 2 MiB attempts that succeed | 58% / 40% | 62% / 74% |
+
+The cost is again fewer 2 MiB GPU pages when memory is fragmented.
 
 ## Requirements
 
@@ -380,6 +404,7 @@ echo 0 > /sys/module/xe/parameters/skip_idle_teardown_preempt   # 0030: always s
 On 7.3.8 also:
 ```
 echo 2 > /sys/module/ttm/parameters/beneficial_reclaim   # 0029: reclaim for 2 MiB pages as upstream
+echo 0 > /sys/module/ttm/parameters/beneficial_backoff_ms # 0030: compact on every 2 MiB attempt
 ```
 or permanently with `xe.flip_boost=0`, `ttm.pool_cached=0` and so on on the kernel command line.
 The pool's size cap is `ttm.page_pool_size` (pages per NUMA node).
@@ -399,7 +424,7 @@ benchmark and the bandwidth and RAPL-energy microbenchmarks used to size them:
 ```
 cd tools/zeroing && gcc -O2 -o bo-churn bo-churn.c && ./bo-churn 400 8
 echo N | sudo tee /sys/module/ttm/parameters/pool_clear_contig   # A/B the clearing method
-cd tools/zeroing && gcc -O2 -o bo-hold bo-hold.c && ./bo-hold 300   # under memory pressure: 0029
+cd tools/zeroing && gcc -O2 -o bo-hold bo-hold.c && ./bo-hold 300   # under memory pressure: 0029, 0030
 ```
 Commit latency as the compositor sees it:
 ```

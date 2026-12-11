@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: TofuJoe <darryl.hon@gmail.com>
 Date: Thu, 10 Dec 2026 22:38:50 -0600
-Subject: [PATCH 29/29] drm/ttm/pool: Don't reclaim for beneficial-order blocks by
+Subject: [PATCH 29/30] drm/ttm/pool: Don't reclaim for beneficial-order blocks by
  default
 
 A device's beneficial order (xe: 2 MiB) is allocated with
